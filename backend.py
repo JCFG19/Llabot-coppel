@@ -1,4 +1,4 @@
-import io, re, time, unicodedata
+import io, re, time, random, unicodedata
 import numpy as np
 import tensorflow as tf
 from PIL import Image
@@ -51,13 +51,35 @@ PROYECTOS = {
     }
 }
 
+# Respuestas variadas para conversación natural
+RESPUESTAS = {
+    "saludo_libre": [
+        "¡Hola! Soy **Llabot** 🔑, tu asistente de Colaboración IT. ¿De qué proyecto quieres que hablemos hoy? (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**).",
+        "¡Qué tal! Por aquí **Llabot** listo para ayudarte. Dime qué proyecto revisamos o adjunta una captura si tienes algún detalle.",
+        "¡Hola! Qué gusto saludarte. ¿Cuál proyecto de Colaboración IT te gustaría consultar hoy?"
+    ],
+    "como_estas": [
+        "¡Muy bien, gracias por preguntar! Aquí al 100% monitoreando los proyectos de Colaboración IT. ¿En qué te puedo apoyar hoy?",
+        "¡Todo excelente por acá! Listo para darte estatus, responsables o revisar capturas. ¿Qué necesitas consultar?",
+        "¡Al millón! Listo para ayudarte con los proyectos de Coppel. ¿Sobre cuál quieres platicar?"
+    ],
+    "despedida": [
+        "¡Con gusto! Aquí sigo en Colaboración IT por si se te ofrece algo más. ¡Excelente día!",
+        "¡Para eso estamos! Cuando necesites revisar otro proyecto o subir una captura, aquí ando.",
+        "¡Un placer ayudarte! Mucho éxito con tus actividades, cualquier cosa me escribes."
+    ]
+}
+
 # 2. NLP (Limpieza + TF-IDF + Regresión Logística)
 def limpiar(t):
     t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
     return re.sub(r"[^a-z0-9\s]", " ", t).strip()
 
 DATOS_NLP = [
-    ("hola", "saludo"), ("buenos dias", "saludo"), ("buenas tardes", "saludo"), ("que onda", "saludo"),
+    ("hola", "saludo"), ("buenos dias", "saludo"), ("buenas tardes", "saludo"), ("buenas noches", "saludo"),
+    ("que onda", "saludo"), ("hey", "saludo"), ("saludos", "saludo"), ("que tal", "saludo"), ("hola llabot", "saludo"),
+    ("como estas", "como_estas"), ("todo bien", "como_estas"), ("como andas", "como_estas"), ("como te va", "como_estas"),
+    ("que puedes hacer", "ayuda"), ("ayuda", "ayuda"), ("como funcionas", "ayuda"), ("en que me ayudas", "ayuda"),
     ("que proyectos hay", "listar"), ("lista de proyectos", "listar"), ("cuales proyectos manejan", "listar"),
     ("como va", "avance"), ("cual es el estatus", "avance"), ("que avance tiene", "avance"), ("avance", "avance"), ("estatus", "avance"),
     ("pasame la carpeta", "repo"), ("donde estan los manuales", "repo"), ("link repositorio", "repo"), ("repositorio", "repo"),
@@ -81,7 +103,7 @@ cv_model = tf.keras.Model(base.input, tf.keras.layers.Dense(2, activation="softm
 cv_model.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
 cv_model.fit(X_cv, y_cv, epochs=3, batch_size=10, verbose=0)
 
-# 4. Agente Híbrido con Enfoque Estricto por Proyecto
+# 4. Agente Híbrido Conversacional con Enfoque por Proyecto
 sesiones = {}
 
 def agente_step(sid, text="", img_bytes=None):
@@ -95,24 +117,24 @@ def agente_step(sid, text="", img_bytes=None):
         clase, conf = CLASES_CV[int(preds.argmax())], float(preds.max())
         traza.append(f"percepción · CNN · {clase} ({conf:.0%})")
         if conf < 0.75:
-            return {"reply": "No logro distinguir la imagen con claridad. ¿Puedes subir otra?", "trace": traza}
+            return {"reply": "No logro distinguir la imagen con claridad. ¿Podrías subir una captura más nítida?", "trace": traza}
         mem["evidencia"] = clase
         traza.append(f"memoria · evidencia = {clase}")
         if not text.strip():
             mem["pendiente"] = clase
-            return {"reply": f"Detecté **{clase}** ({conf:.0%}). ¿Deseas canalizarlo al responsable?", "trace": traza}
+            return {"reply": f"Detecté **{clase}** ({conf:.0%}). ¿Deseas que lo canalice al responsable?", "trace": traza}
 
     t = text.strip().lower()
 
-    # Capa reactiva (comandos de control)
-    if t in {"gracias", "listo", "eso es todo"}:
-        return {"reply": "¡Con gusto! Sigo atento si necesitas algo más.", "trace": traza + ["reactiva · despedida"]}
+    # Capa reactiva (comandos de control y despedidas)
+    if any(w in t for w in ["gracias", "muchas gracias", "adios", "hasta luego", "nos vemos", "eso es todo"]):
+        return {"reply": random.choice(RESPUESTAS["despedida"]), "trace": traza + ["reactiva · despedida"]}
     if any(w in t for w in ["cambiar proyecto", "otro proyecto", "salir del proyecto", "cancelar", "reiniciar"]):
         sesiones[sid] = {"proyecto": None, "evidencia": None, "pendiente": None}
-        return {"reply": "Listo, cerré el proyecto anterior. ¿De cuál proyecto quieres hablar ahora? (M365, Portal RH, Telefonía IP o SharePoint)", "trace": traza + ["reactiva · liberar_contexto"]}
-    if t in {"si", "sí", "ok"} and mem["pendiente"]:
+        return {"reply": "Listo, cerré el proyecto anterior. ¿De cuál proyecto quieres platicar ahora? (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**)", "trace": traza + ["reactiva · liberar_contexto"]}
+    if t in {"si", "sí", "ok", "claro", "por favor"} and mem["pendiente"]:
         ev = mem["pendiente"]; mem["pendiente"] = None
-        return {"reply": f"Listo, folio generado y canalizado para **{ev}**.", "trace": traza + ["reactiva · confirmar"]}
+        return {"reply": f"¡Listo! Generé el folio de atención y lo canalicé para **{ev}**.", "trace": traza + ["reactiva · confirmar"]}
 
     # Detectar si el usuario menciona un proyecto específico
     proy_detectado = next((k for k, v in PROYECTOS.items() if any(a in t for a in v["alias"])), None)
@@ -127,18 +149,34 @@ def agente_step(sid, text="", img_bytes=None):
 
     p_key = mem["proyecto"]
 
-    # Si mencionó solo el nombre del proyecto (ej. "Hablemos de M365")
-    if proy_detectado and conf_nlp < 0.45:
-        p = PROYECTOS[p_key]
+    # Interacción natural en cualquier momento (saludos, cortesía, ayuda)
+    if intent == "saludo" and not proy_detectado:
+        if p_key:
+            p = PROYECTOS[p_key]
+            return {"reply": f"¡Hola de nuevo! Seguimos revisando **{p['nombre']}**. ¿Qué dato necesitas consultar ahora?", "trace": traza + ["plan · saludo_en_contexto"]}
+        return {"reply": random.choice(RESPUESTAS["saludo_libre"]), "trace": traza + ["plan · saludo"]}
+
+    if intent == "como_estas":
+        extra = f" Seguimos con **{PROYECTOS[p_key]['nombre']}**, ¿qué te gustaría revisar?" if p_key else ""
+        return {"reply": random.choice(RESPUESTAS["como_estas"]) + extra, "trace": traza + ["plan · small_talk"]}
+
+    if intent == "ayuda":
         return {
-            "reply": f"Perfecto, nos enfocamos solo en **{p['nombre']}**. Actualmente está en: {p['estatus']}\n\n¿Qué te gustaría consultar? (responsable, fecha de entrega, riesgos, siguiente paso o repositorio).",
+            "reply": "Puedo ayudarte a consultar el **avance**, **responsable**, **fecha de entrega**, **riesgos**, **siguiente paso** o **repositorio** de los proyectos de Colaboración IT (M365, Portal RH, Telefonía IP y SharePoint). También puedo analizar capturas de errores o fotos de equipo.",
+            "trace": traza + ["plan · ayuda"]
+        }
+
+    # Si mencionó el nombre de un proyecto (con o sin saludo, ej. "hola, hablemos de M365")
+    if proy_detectado and (conf_nlp < 0.45 or intent == "saludo"):
+        p = PROYECTOS[p_key]
+        prefijo = "¡Hola! " if intent == "saludo" else ""
+        return {
+            "reply": f"{prefijo}Perfecto, nos enfocamos solo en **{p['nombre']}**. Actualmente está en: {p['estatus']}\n\n¿Qué te gustaría consultar? (responsable, fecha de entrega, riesgos, siguiente paso o repositorio).",
             "trace": traza + ["plan · fijar_enfoque"]
         }
 
     # Si NO hay proyecto activo aún
     if not p_key:
-        if intent == "saludo":
-            return {"reply": "¡Hola! Soy **Llabot** 🔑. Dime de qué proyecto quieres hablar (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**) para enfocarnos en él.", "trace": traza}
         if intent == "listar":
             lista = "\n".join(f"• **{v['nombre']}**" for v in PROYECTOS.values())
             return {"reply": f"Estos son los proyectos disponibles:\n{lista}\n\n¿En cuál nos enfocamos?", "trace": traza}
