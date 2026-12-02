@@ -4,7 +4,7 @@ import tensorflow as tf
 from PIL import Image
 from flask import Flask, request, jsonify
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.svm import SVC
+from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 # 1. Catálogo enriquecido de proyectos Coppel
@@ -51,23 +51,23 @@ PROYECTOS = {
     }
 }
 
-# 2. NLP (Limpieza + TF-IDF + SVM)
+# 2. NLP (Limpieza + TF-IDF + Regresión Logística)
 def limpiar(t):
     t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
     return re.sub(r"[^a-z0-9\s]", " ", t).strip()
 
 DATOS_NLP = [
-    ("hola", "saludo"), ("buenos dias", "saludo"), ("que onda", "saludo"),
-    ("que proyectos hay", "listar"), ("lista de proyectos", "listar"),
-    ("como va", "avance"), ("cual es el estatus", "avance"), ("que avance tiene", "avance"),
-    ("pasame la carpeta", "repo"), ("donde estan los manuales", "repo"), ("link repositorio", "repo"),
-    ("quien es el responsable", "dueno"), ("quien trae esto", "dueno"), ("con quien lo veo", "dueno"), ("quien arregla esto", "dueno"),
-    ("cuando termina", "fecha"), ("fecha de entrega", "fecha"), ("para cuando queda", "fecha"),
-    ("que riesgos tiene", "riesgos"), ("hay problemas", "riesgos"), ("bloqueos", "riesgos"),
+    ("hola", "saludo"), ("buenos dias", "saludo"), ("buenas tardes", "saludo"), ("que onda", "saludo"),
+    ("que proyectos hay", "listar"), ("lista de proyectos", "listar"), ("cuales proyectos manejan", "listar"),
+    ("como va", "avance"), ("cual es el estatus", "avance"), ("que avance tiene", "avance"), ("avance", "avance"), ("estatus", "avance"),
+    ("pasame la carpeta", "repo"), ("donde estan los manuales", "repo"), ("link repositorio", "repo"), ("repositorio", "repo"),
+    ("quien es el responsable", "dueno"), ("quien trae esto", "dueno"), ("con quien lo veo", "dueno"), ("quien arregla esto", "dueno"), ("responsable", "dueno"), ("dueno", "dueno"),
+    ("cuando termina", "fecha"), ("fecha de entrega", "fecha"), ("para cuando queda", "fecha"), ("fecha", "fecha"),
+    ("que riesgos tiene", "riesgos"), ("hay problemas", "riesgos"), ("bloqueos", "riesgos"), ("riesgos", "riesgos"),
     ("que sigue", "siguiente"), ("siguiente paso", "siguiente"), ("cual es la proxima actividad", "siguiente"),
-    ("dame un resumen", "resumen"), ("cuentame todo", "resumen"), ("info general", "resumen")
+    ("dame un resumen", "resumen"), ("cuentame todo", "resumen"), ("info general", "resumen"), ("resumen", "resumen")
 ]
-nlp_pipe = Pipeline([("tfidf", TfidfVectorizer(ngram_range=(1, 2))), ("svm", SVC(kernel="linear", probability=True))])
+nlp_pipe = Pipeline([("tfidf", TfidfVectorizer(ngram_range=(1, 2))), ("clf", LogisticRegression(C=10))])
 nlp_pipe.fit([limpiar(x) for x, _ in DATOS_NLP], [y for _, y in DATOS_NLP])
 
 # 3. Visión (MobileNetV2)
@@ -123,7 +123,7 @@ def agente_step(sid, text="", img_bytes=None):
     # Percibir intención con NLP
     probs = nlp_pipe.predict_proba([limpiar(t)])[0]
     intent, conf_nlp = str(nlp_pipe.classes_[int(probs.argmax())]), float(probs.max())
-    traza.append(f"percepción · NLP SVM · {intent} ({conf_nlp:.0%})")
+    traza.append(f"percepción · NLP TF-IDF+LR · {intent} ({conf_nlp:.0%})")
 
     p_key = mem["proyecto"]
 
