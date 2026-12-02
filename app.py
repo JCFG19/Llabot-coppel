@@ -15,4 +15,4 @@ msgs = st.session_state.setdefault("msgs", [{"role": "assistant", "text": "¡Hol
 
 with st.sidebar:
     st.success("● API: ok") if requests.get(f"{API}/health").ok else st.error("● API: error")
-    ver_traza = st.toggle("Mostrar razonamiento
+    ver_traza = st.toggle("Mostrar razonamiento", True)
