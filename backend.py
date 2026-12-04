@@ -1,6 +1,7 @@
 import io, re, time, random, unicodedata
 import numpy as np
 import tensorflow as tf
+from tensorflow.keras.applications.mobilenet_v2 import MobileNetV2, preprocess_input, decode_predictions
 from PIL import Image
 from flask import Flask, request, jsonify
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -70,7 +71,7 @@ RESPUESTAS = {
     ]
 }
 
-# 2. NLP (Limpieza + TF-IDF + Regresión Logística)
+# 2. Módulo NLP (Preprocesamiento + TF-IDF + Regresión Logística)
 def limpiar(t):
     t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
     return re.sub(r"[^a-z0-9\s]", " ", t).strip()
@@ -92,64 +93,115 @@ DATOS_NLP = [
 nlp_pipe = Pipeline([("tfidf", TfidfVectorizer(ngram_range=(1, 2))), ("clf", LogisticRegression(C=10))])
 nlp_pipe.fit([limpiar(x) for x, _ in DATOS_NLP], [y for _, y in DATOS_NLP])
 
-# 3. Visión (MobileNetV2)
-CLASES_CV = ["evidencia_hardware", "pantalla_error_software"]
-rng = np.random.default_rng(42)
-X_cv = np.concatenate([rng.uniform(0.05, 0.35, (20, 224, 224, 3)), rng.uniform(0.7, 0.98, (20, 224, 224, 3))]).astype(np.float32)
-y_cv = np.array([0]*20 + [1]*20)
-base = tf.keras.applications.MobileNetV2(weights="imagenet", include_top=False, input_shape=(224, 224, 3))
-base.trainable = False
-cv_model = tf.keras.Model(base.input, tf.keras.layers.Dense(2, activation="softmax")(tf.keras.layers.GlobalAveragePooling2D()(base.output)))
-cv_model.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
-cv_model.fit(X_cv, y_cv, epochs=3, batch_size=10, verbose=0)
+# 3. Módulo de Visión por Computadora (MobileNetV2 preentrenado en ImageNet)
+cv_model = MobileNetV2(weights="imagenet", include_top=True)
 
-# 4. Agente Híbrido Conversacional con Enfoque por Proyecto
+ETIQUETAS_TELEFONO = {
+    "dial_telephone", "cellular_telephone", "pay-phone", "handset", "ipod", "remote_control"
+}
+ETIQUETAS_HARDWARE = {
+    "laptop", "notebook", "desktop_computer", "monitor", "computer_keyboard", "space_bar",
+    "mouse", "printer", "modem", "hard_disc", "joystick", "projector", "loudspeaker",
+    "microphone", "typewriter_keyboard", "cassette_player", "switch"
+}
+ETIQUETAS_SOFTWARE = {
+    "web_site", "screen", "television", "digital_clock", "scoreboard", "menu", "oscilloscope"
+}
+
+def clasificar_imagen(img_bytes):
+    img = Image.open(io.BytesIO(img_bytes)).convert("RGB").resize((224, 224))
+    arr = np.expand_dims(np.asarray(img, dtype=np.float32), axis=0)
+    preds = cv_model.predict(preprocess_input(arr), verbose=0)
+    top5 = decode_predictions(preds, top=5)[0]
+
+    # Buscar coincidencia en el Top-5 de ImageNet con categorías de IT
+    for _, label, score in top5:
+        if label in ETIQUETAS_TELEFONO and score >= 0.08:
+            return "evidencia_hardware", label, float(score), "telefonia"
+        if label in ETIQUETAS_HARDWARE and score >= 0.08:
+            return "evidencia_hardware", label, float(score), None
+        if label in ETIQUETAS_SOFTWARE and score >= 0.08:
+            return "pantalla_error_software", label, float(score), None
+
+    # Si no coincide con una etiqueta IT específica, devolvemos el objeto principal detectado
+    _, best_label, best_score = top5[0]
+    if best_score < 0.15:
+        return None, best_label, float(best_score), None
+    return "objeto_general", best_label, float(best_score), None
+
+# 4. Agente Híbrido Conversacional con Memoria de Sesión
 sesiones = {}
 
 def agente_step(sid, text="", img_bytes=None):
     mem = sesiones.setdefault(sid, {"proyecto": None, "evidencia": None, "pendiente": None})
     traza = []
 
-    # Percibir imagen
+    # Paso 1: Percibir imagen con MobileNetV2 (ImageNet)
     if img_bytes:
-        arr = np.expand_dims(np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB").resize((224, 224)), np.float32) / 255.0, 0)
-        preds = cv_model.predict(arr, verbose=0)[0]
-        clase, conf = CLASES_CV[int(preds.argmax())], float(preds.max())
-        traza.append(f"percepción · CNN · {clase} ({conf:.0%})")
-        if conf < 0.75:
-            return {"reply": "No logro distinguir la imagen con claridad. ¿Podrías subir una captura más nítida?", "trace": traza}
+        clase, objeto, conf, proy_img = clasificar_imagen(img_bytes)
+        objeto_legible = objeto.replace("_", " ")
+        traza.append(f"percepción · MobileNetV2 (ImageNet) · {objeto} ({conf:.0%}) -> {clase or 'baja_confianza'}")
+
+        if not clase:
+            return {
+                "reply": "No logro distinguir el objeto de la imagen con claridad. ¿Podrías subir una foto más nítida o mejor iluminada?",
+                "trace": traza
+            }
+
+        if clase == "objeto_general":
+            return {
+                "reply": f"Identifiqué **{objeto_legible}** ({conf:.0%}), pero no corresponde a un equipo de cómputo, teléfono ni pantalla de error de Colaboración IT. Si necesitas soporte sobre un proyecto, indícame cuál (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**).",
+                "trace": traza + ["plan · fuera_de_dominio_visual"]
+            }
+
         mem["evidencia"] = clase
         traza.append(f"memoria · evidencia = {clase}")
+
+        if proy_img:
+            mem["proyecto"] = proy_img
+            traza.append(f"memoria · enfoque automático por imagen en '{proy_img}'")
+
         if not text.strip():
             mem["pendiente"] = clase
-            return {"reply": f"Detecté **{clase}** ({conf:.0%}). ¿Deseas que lo canalice al responsable?", "trace": traza}
+            if proy_img == "telefonia":
+                p = PROYECTOS["telefonia"]
+                return {
+                    "reply": f"Detecté un **teléfono** (`{objeto_legible}`, {conf:.0%}), clasificado como **{clase}** y relacionado con **{p['nombre']}**.\n\n¿Deseas que lo canalice con la responsable ({p['dueno']})?",
+                    "trace": traza + ["plan · asociar_telefonia"]
+                }
+            return {
+                "reply": f"Detecté **{objeto_legible}** ({conf:.0%}), clasificado como **{clase}**. ¿Deseas que lo canalice al responsable correspondiente?",
+                "trace": traza
+            }
 
     t = text.strip().lower()
 
-    # Capa reactiva (comandos de control y despedidas)
+    # Paso 2: Capa reactiva (comandos de control y despedidas)
     if any(w in t for w in ["gracias", "muchas gracias", "adios", "hasta luego", "nos vemos", "eso es todo"]):
         return {"reply": random.choice(RESPUESTAS["despedida"]), "trace": traza + ["reactiva · despedida"]}
     if any(w in t for w in ["cambiar proyecto", "otro proyecto", "salir del proyecto", "cancelar", "reiniciar"]):
         sesiones[sid] = {"proyecto": None, "evidencia": None, "pendiente": None}
         return {"reply": "Listo, cerré el proyecto anterior. ¿De cuál proyecto quieres platicar ahora? (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**)", "trace": traza + ["reactiva · liberar_contexto"]}
     if t in {"si", "sí", "ok", "claro", "por favor"} and mem["pendiente"]:
-        ev = mem["pendiente"]; mem["pendiente"] = None
-        return {"reply": f"¡Listo! Generé el folio de atención y lo canalicé para **{ev}**.", "trace": traza + ["reactiva · confirmar"]}
+        ev = mem["pendiente"]
+        mem["pendiente"] = None
+        resp = "Ing. Carlos Ruiz (Software)" if ev == "pantalla_error_software" else "Ing. Sofía Torres (Hardware / Telefonía IP)"
+        return {"reply": f"¡Listo! Generé el folio de atención para **{ev}** y lo canalicé con **{resp}**.", "trace": traza + ["reactiva · confirmar"]}
 
-    # Detectar si el usuario menciona un proyecto específico
+    # Detección de entidad (proyecto) y actualización de memoria
     proy_detectado = next((k for k, v in PROYECTOS.items() if any(a in t for a in v["alias"])), None)
     if proy_detectado:
         mem["proyecto"] = proy_detectado
         traza.append(f"memoria · enfoque fijado en '{proy_detectado}'")
 
-    # Percibir intención con NLP
+    # Percepción de intención con NLP
     probs = nlp_pipe.predict_proba([limpiar(t)])[0]
     intent, conf_nlp = str(nlp_pipe.classes_[int(probs.argmax())]), float(probs.max())
     traza.append(f"percepción · NLP TF-IDF+LR · {intent} ({conf_nlp:.0%})")
 
     p_key = mem["proyecto"]
 
-    # Interacción natural en cualquier momento (saludos, cortesía, ayuda)
+    # Paso 3: Capa deliberativa (interacción natural y enfoque estricto por proyecto)
     if intent == "saludo" and not proy_detectado:
         if p_key:
             p = PROYECTOS[p_key]
@@ -162,11 +214,10 @@ def agente_step(sid, text="", img_bytes=None):
 
     if intent == "ayuda":
         return {
-            "reply": "Puedo ayudarte a consultar el **avance**, **responsable**, **fecha de entrega**, **riesgos**, **siguiente paso** o **repositorio** de los proyectos de Colaboración IT (M365, Portal RH, Telefonía IP y SharePoint). También puedo analizar capturas de errores o fotos de equipo.",
+            "reply": "Puedo ayudarte a consultar el **avance**, **responsable**, **fecha de entrega**, **riesgos**, **siguiente paso** o **repositorio** de los proyectos de Colaboración IT (M365, Portal RH, Telefonía IP y SharePoint). También puedo analizar fotografías de teléfonos, equipo de cómputo o capturas de pantalla.",
             "trace": traza + ["plan · ayuda"]
         }
 
-    # Si mencionó el nombre de un proyecto (con o sin saludo, ej. "hola, hablemos de M365")
     if proy_detectado and (conf_nlp < 0.45 or intent == "saludo"):
         p = PROYECTOS[p_key]
         prefijo = "¡Hola! " if intent == "saludo" else ""
@@ -175,17 +226,16 @@ def agente_step(sid, text="", img_bytes=None):
             "trace": traza + ["plan · fijar_enfoque"]
         }
 
-    # Si NO hay proyecto activo aún
     if not p_key:
         if intent == "listar":
             lista = "\n".join(f"• **{v['nombre']}**" for v in PROYECTOS.values())
             return {"reply": f"Estos son los proyectos disponibles:\n{lista}\n\n¿En cuál nos enfocamos?", "trace": traza}
         if intent == "dueno" and mem["evidencia"]:
-            resp = "Ing. Carlos Ruiz (Software)" if mem["evidencia"] == "pantalla_error_software" else "Ing. Sofía Torres (Hardware)"
+            resp = "Ing. Carlos Ruiz (Software)" if mem["evidencia"] == "pantalla_error_software" else "Ing. Sofía Torres (Hardware / Telefonía IP)"
             return {"reply": f"Por tu imagen ({mem['evidencia']}), contacta a **{resp}**.", "trace": traza + ["plan · usa memoria visual"]}
         return {"reply": "Primero dime sobre qué proyecto quieres conversar (**M365**, **Portal RH**, **Telefonía IP** o **SharePoint**).", "trace": traza + ["plan · pedir_proyecto"]}
 
-    # SI YA HAY UN PROYECTO ACTIVO -> Todas las respuestas son EXCLUSIVAMENTE de este proyecto
+    # Paso 4: Actuar exclusivamente sobre el proyecto activo en memoria
     p = PROYECTOS[p_key]
     traza.append(f"plan · responder estrictamente sobre '{p_key}'")
 
@@ -209,7 +259,7 @@ def agente_step(sid, text="", img_bytes=None):
         "trace": traza + ["reactiva · mantener_enfoque"]
     }
 
-# 5. API REST Flask
+# 5. API REST en Flask
 app = Flask(__name__)
 METRICAS = {"requests": 0, "errors": 0, "last_ms": 0.0}
 
@@ -227,7 +277,11 @@ def step():
     METRICAS["requests"] += 1
     try:
         img = request.files.get("image")
-        res = agente_step(request.form.get("session_id", "1"), request.form.get("text", ""), img.read() if img else None)
+        res = agente_step(
+            request.form.get("session_id", "1"),
+            request.form.get("text", ""),
+            img.read() if img else None
+        )
         METRICAS["last_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         return jsonify(res)
     except Exception as e:
